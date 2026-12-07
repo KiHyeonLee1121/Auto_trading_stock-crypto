@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#08090a"><title>PULSAR — 멀티에셋 트레이딩</title>
+  <link rel="icon" type="image/png" sizes="64x64" href="/static/pulsar-icon.png">
+  <link rel="stylesheet" href="/static/style.css"><link rel="stylesheet" href="/static/dark.css"><link rel="stylesheet" href="/static/strategy-map.css"><script src="/static/preferences.js" defer></script><script src="/static/app.js" defer></script><script src="/static/market-chart.js" defer></script><script src="/static/scroll-motion.js" defer></script><script src="/static/strategy-map.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">본문으로 이동</a>
+  <header class="site-header">
+    <div class="topbar">
+      <a class="brand masthead-brand" href="#home" aria-label="PULSAR 홈"><img class="brand-logo" src="/static/pulsar-logo.png" width="768" height="107" alt=""></a>
+      <div class="topbar-right"><span id="current-time" hidden></span><span id="connection" class="connection"><i></i> 연결 대기</span></div>
+    </div>
+    <nav class="site-nav" aria-label="주 메뉴">
+      <button class="nav-link active" data-view="home" aria-current="page">홈</button>
+      <button class="nav-link" data-view="overview">모의투자</button>
+      <button class="nav-link" data-view="live">실거래</button>
+      <button class="nav-link" data-view="markets">마켓 워치</button>
+      <button class="nav-link" data-view="decisions">뉴스</button>
+      <button class="nav-link" data-view="strategy">전략</button>
+      <button class="nav-link" data-view="settings">설정</button>
+    </nav>
+  </header>
+    <main id="main" aria-labelledby="page-title" tabindex="-1">
+      <h1 id="page-title" class="visually-hidden">홈</h1>
+      <div id="connection-error" class="banner error" role="alert" hidden></div>
+      <section class="view active" id="view-home">
+        <div class="home-lead">
+          <article class="home-equity">
+            <div class="home-equity-heading"><h2>모의 총자산</h2></div>
+            <div class="equity-value" id="home-equity">—</div>
+            <dl class="home-returns">
+              <div><dt>당일 손익</dt><dd id="home-day-pnl">—</dd></div>
+              <div><dt>누적 손익</dt><dd id="home-equity-pnl">—</dd></div>
+            </dl>
+            <div class="chart-wrap"><canvas id="home-equity-chart" role="img" aria-label="최근 24시간 모의 자산 추이" aria-describedby="home-chart-caption"></canvas><div id="home-chart-empty" class="chart-empty">자산 이력을 기다리는 중입니다.</div></div>
+            <div class="chart-labels"><span id="home-chart-start">—</span><span id="home-chart-caption">최근 24시간</span><span id="home-chart-end">—</span></div>
+          </article>
+          <article id="home-quote" class="home-equity home-quote">
+            <div class="home-equity-heading"><h2 id="home-quote-name" aria-live="polite">종목 가격</h2></div>
+            <div class="equity-value" id="home-quote-price">—</div>
+            <dl class="home-returns"><div><dt>전일 대비</dt><dd id="home-quote-change">—</dd></div></dl>
+            <div class="chart-wrap"><canvas id="home-quote-chart" role="img" aria-label="선택 종목의 가격 추이" aria-describedby="home-quote-caption"></canvas><div id="home-quote-empty" class="chart-empty" role="status">관심 종목 시세를 기다리는 중입니다.</div></div>
+            <div class="chart-labels"><span id="home-quote-start">—</span><span id="home-quote-caption">가격 추이</span><span id="home-quote-end">—</span></div>
+          </article>
+        </div>
+        <div class="home-lists">
+          <article class="list-section market-card">
+            <div class="card-head"><div><h2>관심 종목</h2><p id="home-market-source">시세 확인 중</p></div><button class="text-button" type="button" data-goto="markets">마켓 워치&nbsp;↗</button></div>
+            <div class="table-scroll"><table><thead><tr><th>자산</th><th>현재가</th><th>변동률</th><th>시장</th></tr></thead><tbody id="home-markets"></tbody></table></div>
+          </article>
+          <div class="home-side">
+          <article class="card home-account">
+            <div class="home-account-heading"><h2>운용 현황</h2><span class="home-engine"><i class="status-dot stopped" id="home-engine-dot"></i><span id="home-engine-status">상태 확인 중</span></span></div>
+            <dl class="home-balances">
+              <div><dt>가용 현금</dt><dd id="home-cash">—</dd></div>
+              <div><dt>투자 금액</dt><dd id="home-invested">—</dd></div>
+              <div><dt>보유 종목</dt><dd id="home-position-count">—</dd></div>
+            </dl>
+            <div class="home-actions">
+              <button class="primary" type="button" data-goto="overview">모의투자 열기</button>
+              <button class="text-button" type="button" data-paper-activity aria-haspopup="dialog" aria-controls="paper-activity">보유 종목과 주문 내역&nbsp;↗</button>
+            </div>
+          </article>
+          <article class="list-section">
+            <div class="card-head"><h2>최근 뉴스</h2><button class="text-button" type="button" data-goto="decisions">전체 보기&nbsp;↗</button></div>
+            <div id="home-news" class="news-list"></div>
+          </article>
+          </div>
+        </div>
+      </section>
+      <section class="view" id="view-overview">
+        <div class="paper-toolbar">
+          <button id="paper-activity-open" class="secondary" type="button" data-paper-activity aria-haspopup="dialog" aria-controls="paper-activity">보유 종목과 주문 내역</button>
+        </div><div class="overview-top">
+          <article class="card equity-card"><div class="card-head"><div class="section-label">모의 총자산</div></div><div class="equity-value" id="equity">—</div><div class="performance-strip">
+  <div><span>누적 손익 <small>운용 시작 기준</small></span><strong id="equity-pnl">—</strong></div>
+  <div><span>당일 손익 <small>한국시간 · 당일 시작 기준</small></span><strong id="day-pnl">—</strong></div>
+</div><div class="chart-wrap"><canvas id="equity-chart" role="img" aria-label="최근 24시간 모의 자산 추이" aria-describedby="chart-caption"></canvas><div id="chart-empty" class="chart-empty">자산 이력을 기다리는 중입니다.</div></div><div class="chart-labels"><span id="chart-start">—</span><span id="chart-caption">최근 24시간</span><span id="chart-end">—</span></div></article>
+          <div class="summary-stack"><article class="card stat-card"><span class="section-label">가용 현금</span><strong id="cash">—</strong><div class="stat-foot"><span>모의 가용 현금</span><span class="stat-icon">↗</span></div></article><article class="card stat-card"><span class="section-label">투자 금액</span><strong id="invested">—</strong><div class="allocation-track"><i id="allocation-bar"></i></div><div class="stat-foot"><span>현재 투자 비중</span><b id="allocation">—</b></div></article></div>
+        </div>
+        <article class="card trading-controls">
+  <div class="card-head">
+    <div class="setting-help setting-help-heading">
+      <h2>운용 설정</h2><button class="setting-help-trigger" type="button" popovertarget="paper-settings-help" aria-label="운용 설정 도움말" aria-describedby="paper-settings-help">?</button>
+      <div id="paper-settings-help" class="setting-help-note" popover>
+        <dl>
+          <div><dt>자동매매</dt><dd>자동매매를 끄면 새 주문이 중단됩니다.</dd></div>
+          <div><dt>1회 매수 상한</dt><dd id="paper-risk-note">저장된 리스크는 다음 새 주문부터 적용됩니다.</dd></div>
+          <div><dt>판단 모델</dt><dd id="ai-settings-note">외부 모델을 쓰려면 서버 환경에 OPENAI_API_KEY를 설정하세요.</dd></div>
+        </dl>
+      </div>
+    </div>
+    <div class="trade-toggle"><span id="kill-state" class="badge muted">상태 확인 중</span>
+      <button id="kill-button" type="button" class="switch-control" role="switch" aria-label="모의 자동매매" aria-describedby="kill-state" aria-checked="false" disabled>자동매매<span class="switch-track" aria-hidden="true"></span></button>
+    </div>
+  </div>
+  <div class="paper-limit-strip" aria-label="현재 적용 중인 모의 리스크">
+    <div><span>설정한 1회 주문 한도</span><strong id="paper-order-limit">—</strong></div>
+    <div><span>전략 기준 1회 매수 상한</span><strong id="paper-strategy-limit">—</strong></div>
+    <div><span>리스크 적용 시각</span><strong id="paper-risk-applied">—</strong></div>
+  </div>
+  <form id="ai-settings-form" class="trading-ai-form">
+    <div class="trading-ai-fields">
+      <label for="ai-model">판단 모델<select id="ai-model" required></select></label>
+      <label for="ai-day-calls">24시간 호출 한도<input id="ai-day-calls" type="number" min="0" max="10000" step="1" required></label>
+      <label for="ai-day-usd">24시간 비용 한도 (USD)<input id="ai-day-usd" type="number" min="0.0001" step="any" required></label>
+      <label for="ai-month-usd">월 비용 한도 (USD)<input id="ai-month-usd" type="number" min="0.0001" step="any" required></label>
+    </div>
+    <div class="trading-ai-actions"><button class="primary" type="submit">설정 저장</button></div>
+  </form><div id="usage-cards" class="usage-cards"></div>
+</article>
+        <div class="status-strip"><div><span id="engine-dot" class="status-dot"></span><strong id="engine-status">엔진 연결 대기</strong><span id="engine-detail">상태를 확인하고 있습니다.</span></div><button class="text-button" data-goto="settings/connections">운영 상태 ↗</button></div>
+      </section>
+      <section class="view" id="view-live">
+        <article class="card live-status-card">
+          <div class="live-status-heading"><h2>계좌 연결</h2>
+            <p>자동매매를 시작하려면 계좌 인증, 잔고 대조, 전략 승인이 필요합니다.</p></div>
+          <div class="live-brokers" aria-label="계좌 연결 상태">
+            <div><strong>업비트</strong><span>원화 마켓</span><b>미연결</b></div>
+            <div><strong>토스증권</strong><span>미국주식</span><b>미연결</b></div>
+          </div>
+        </article>
+        <article class="card trading-controls">
+  <div class="card-head">
+    <div class="setting-help setting-help-heading">
+      <h2>운용 설정</h2><button class="setting-help-trigger" type="button" popovertarget="live-ai-settings-note" aria-label="운용 설정 도움말" aria-describedby="live-ai-settings-note">?</button>
+      <div id="live-ai-settings-note" class="setting-help-note" popover>저장한 설정은 실계좌 연결 전까지 실행되지 않습니다.</div>
+    </div>
+    <div class="trade-toggle"><span id="live-control-state" class="live-status-label">계좌 연결 필요</span>
+      <button type="button" class="switch-control" role="switch" aria-describedby="live-control-state" aria-checked="false" disabled>자동매매<span class="switch-track" aria-hidden="true"></span></button>
+    </div>
+  </div>
+  <form id="live-ai-settings-form" class="trading-ai-form">
+    <div class="trading-ai-fields">
+      <label for="live-ai-model">판단 모델<select id="live-ai-model" required></select></label>
+      <label for="live-ai-day-calls">24시간 호출 한도<input id="live-ai-day-calls" type="number" min="0" max="10000" step="1" required></label>
+      <label for="live-ai-day-usd">24시간 비용 한도 (USD)<input id="live-ai-day-usd" type="number" min="0.0001" step="any" required></label>
+      <label for="live-ai-month-usd">월 비용 한도 (USD)<input id="live-ai-month-usd" type="number" min="0.0001" step="any" required></label>
+    </div>
+    <div class="trading-ai-actions"><button class="primary" type="submit">설정 저장</button></div>
+  </form><p class="trading-usage-empty">AI 사용 기록 없음</p>
+</article>
+      </section>
+      <section class="view" id="view-markets">
+<article id="market-chart-card" class="card terminal-chart" hidden>
+  <div class="terminal-head">
+    <div><div class="section-label">종목 차트</div><h2 id="quote-chart-title">—</h2><p id="quote-chart-source">—</p></div>
+    <div class="terminal-price"><strong id="quote-chart-price">—</strong><span id="quote-chart-change">—</span></div>
+  </div>
+  <div class="terminal-toolbar">
+    <div class="segmented" role="group" aria-label="차트 기간">
+      <button type="button" data-chart-period="live">실시간</button><button type="button" class="selected" data-chart-period="1d">1일</button>
+      <button type="button" data-chart-period="1w">1주</button><button type="button" data-chart-period="1m">1개월</button><button type="button" data-chart-period="3m">3개월</button>
+    </div>
+    <button type="button" id="quote-chart-style" class="secondary">라인으로 보기</button>
+  </div>
+  <div class="terminal-plot">
+    <div id="quote-chart-readout" class="terminal-readout"></div>
+    <canvas id="quote-chart" tabindex="0" aria-describedby="quote-chart-tip" role="img" aria-label="선택한 종목의 가격 및 거래량 차트"></canvas>
+    <p id="quote-chart-status" class="terminal-status" aria-live="polite">종목 차트를 불러오는 중…</p>
+  </div>
+  <div class="chart-footer">
+    <span id="quote-chart-tip" role="status"></span>
+    <div class="chart-actions">
+      <button type="button" id="quote-zoom-out" class="secondary chart-touch-zoom" aria-label="차트 축소" disabled>−</button>
+      <button type="button" id="quote-zoom-in" class="secondary chart-touch-zoom" aria-label="차트 확대" disabled>+</button>
+      <button type="button" id="quote-zoom-reset" class="secondary" title="차트 확대·축소 초기화" disabled>전체</button>
+      <button type="button" id="quote-draw" class="secondary" aria-pressed="false" title="두 점을 선택해 추세선 그리기">✎ 그리기</button>
+      <button type="button" id="quote-delete" class="secondary" aria-label="마지막으로 그린 선 삭제" title="마지막으로 그린 선 삭제" disabled><span aria-hidden="true">🗑</span></button>
+    </div>
+  </div>
+</article><article class="list-section"><div class="card-head"><div><h2>관측 자산</h2><p>합성 시세입니다. 실제 시장 가격으로 해석하지 마세요.</p></div><div class="segmented" id="market-filters"><button class="selected" data-market="ALL">전체</button><button data-market="CRYPTO">크립토</button><button data-market="KR">한국</button><button data-market="US">미국</button></div></div><div class="table-scroll"><table><thead><tr><th>자산 / 티커</th><th>시장</th><th>현재가</th><th>변동률</th><th>거래량</th><th>시세 시각</th><th>출처 / 상태</th></tr></thead><tbody id="markets-table"></tbody></table></div></article><div class="note">시장과 종목별 거래 허용 여부는 설정에서 관리할 수 있습니다.</div></section>
+      <section class="view" id="view-decisions">
+        <article class="list-section news-section">
+          <div class="card-head">
+            <div><h2>종목 뉴스</h2><p>기사 제목 기준으로 키워드와 분위기를 분석합니다.</p></div>
+            <div class="news-controls"><label for="news-symbol" class="visually-hidden">뉴스 종목</label><select id="news-symbol"></select><button id="news-refresh" class="secondary" type="button">새로고침</button></div>
+          </div>
+          <p id="news-status" role="status">종목 목록을 불러오는 중입니다.</p>
+          <div id="news-list" class="news-list"></div>
+        </article>
+        <details id="internal-events" class="internal-events">
+          <summary>시스템 기록</summary>
+          <div class="two-column decision-columns">
+            <article class="list-section"><div class="card-head"><h2>감지 신호</h2><span id="event-count" class="badge muted">—</span></div><div id="events-list" class="activity-list full-list"></div></article>
+            <article class="list-section"><div class="card-head"><h2>판단 기록</h2><button id="audit-button" class="text-button">감사 로그 ↗</button></div><div id="decisions-list" class="activity-list full-list"></div></article>
+          </div>
+        </details>
+      </section>
+      <section class="view" id="view-strategy">
+        <div class="map-toolbar">
+          <div><h2>전략 마인드맵</h2><p>아이디어를 정리하는 초안입니다. 자동매매 설정은 별도로 관리합니다.</p></div>
+          <div class="map-zoom" role="group" aria-label="마인드맵 화면">
+            <button id="strategy-map-zoom-out" class="secondary" type="button" aria-label="축소">−</button>
+            <button id="strategy-map-zoom-in" class="secondary" type="button" aria-label="확대">+</button>
+            <button id="strategy-map-fit" class="secondary" type="button">전체 보기</button>
+          </div>
+        </div>
+        <div class="map-workspace">
+          <div id="strategy-map-viewport" class="map-viewport" tabindex="0" role="region" aria-label="전략 마인드맵 편집 영역">
+            <div id="strategy-map-stage" class="map-stage"><div id="strategy-map-world" class="map-world"><canvas id="strategy-map-links" aria-hidden="true"></canvas><div id="strategy-map-nodes"></div></div></div>
+          </div>
+          <aside class="map-inspector" aria-label="선택한 노드 편집">
+            <label for="strategy-map-title">이름</label>
+            <input id="strategy-map-title" maxlength="64" autocomplete="off">
+            <label for="strategy-map-note">메모</label>
+            <textarea id="strategy-map-note" rows="4" maxlength="1200" placeholder="조건이나 확인할 내용을 적으세요."></textarea>
+            <div class="map-edit-actions">
+              <button id="strategy-map-add" class="primary" type="button">하위 가지 추가</button>
+              <button id="strategy-map-delete" class="secondary" type="button" disabled>가지 삭제</button>
+              <button id="strategy-map-undo" class="text-button" type="button" disabled>삭제 취소</button>
+            </div>
+            <p id="strategy-map-status" role="status">이 브라우저에 자동 저장됩니다.</p>
+          </aside>
+        </div>
+      </section>
+      <section class="view" id="view-settings">
+        <div id="settings-menu" class="settings-menu">
+          <h2 tabindex="-1">설정</h2>
+          <nav class="settings-items" aria-label="설정 항목">
+            <a href="#settings/risk"><span class="settings-icon" aria-hidden="true">◈</span>리스크 한도 및 거래 범위</a>
+            <a href="#settings/strategy"><span class="settings-icon" aria-hidden="true">⑂</span>모의투자 로컬 전략</a>
+            <a href="#settings/connections"><span class="settings-icon" aria-hidden="true">↔</span>연결 상태</a>
+            <a href="#settings/access"><span class="settings-icon" aria-hidden="true">⊡</span>접속 토큰</a>
+            <a href="#settings/backtest"><span class="settings-icon" aria-hidden="true">◷</span>백테스트 예제</a>
+            <a href="#settings/display"><span class="settings-icon" aria-hidden="true">▤</span>화면 및 모션</a>
+            <a href="#settings/charts"><span class="settings-icon" aria-hidden="true">⌁</span>마켓 차트</a>
+            <a href="#settings/news"><span class="settings-icon" aria-hidden="true">≡</span>뉴스 표시</a>
+          </nav>
+          <h3 id="settings-service-title" class="settings-group-title">서비스 정보</h3>
+          <nav class="settings-items" aria-labelledby="settings-service-title">
+            <a href="#settings/developer"><span class="settings-icon" aria-hidden="true">ⓘ</span>개발자 코멘트</a>
+          </nav>
+        </div>
+        <a id="settings-back" href="#settings" class="settings-back" hidden>← 설정 목록</a>
+        <article class="card settings-panel" data-settings-panel="risk" hidden>
+          <div class="card-head"><div><h2 tabindex="-1">리스크 한도 및 거래 범위</h2><p>저장한 한도는 이후 주문에 적용됩니다. 1회 매수 비중은 계좌 평가액 기준이며 원화 주문 한도도 함께 적용됩니다.</p></div><span id="risk-dirty" class="badge warning" hidden>변경 사항 있음</span></div>
+          <form id="risk-form">
+            <div id="risk-fields" class="form-grid"></div>
+            <div class="form-section"><h3>허용 시장</h3><div id="market-toggles" class="toggle-row"></div></div>
+            <div class="form-section"><label for="disabled-symbols">거래 제외 종목</label><input id="disabled-symbols" placeholder="KRW-BTC, 005930 (쉼표로 구분)" autocomplete="off"><p class="field-help">티커를 정확히 입력하세요. 신규 주문을 차단합니다.</p></div>
+            <div class="form-actions"><button id="risk-reset" type="button" class="secondary">변경 취소</button><button class="primary" type="submit">설정 저장</button></div>
+          </form>
+        </article>
+        <article class="list-section settings-panel" data-settings-panel="strategy" hidden>
+          <div class="card-head"><div><h2 tabindex="-1">모의투자 로컬 전략</h2><p>로컬 규칙으로 판단할 때 사용할 전략 버전입니다.</p></div><span id="settings-active-strategy" class="badge muted">—</span></div>
+          <div id="strategies" class="strategy-list"></div>
+        </article>
+        <article class="list-section settings-panel" data-settings-panel="connections" hidden>
+          <div class="card-head"><div><h2 tabindex="-1">연결 상태</h2><p>데이터 · 브로커 · 판단 엔진</p></div></div>
+          <div id="health-list" class="health-list"></div><div id="capabilities" class="capabilities"></div>
+        </article>
+        <article class="list-section settings-panel" data-settings-panel="access" hidden>
+          <div class="card-head"><div><h2 tabindex="-1">접속 토큰</h2><p>이 탭에서 대시보드에 접속할 때 사용하는 토큰입니다.</p></div></div>
+          <button id="logout" class="secondary" type="button">접속 토큰 변경</button>
+        </article>
+        <article class="card settings-panel" data-settings-panel="backtest" hidden>
+          <div class="card-head"><div><h2 tabindex="-1">백테스트 예제</h2><p>합성 시세를 사용하는 이동평균 예제입니다.</p></div></div>
+          <form id="backtest-form" class="inline-form"><label>자산<select id="backtest-symbol"><option value="KRW-BTC">비트코인 · KRW-BTC</option></select></label><label>데이터 수<input id="backtest-bars" type="number" value="300" min="60" max="3000" step="1" required></label><button class="primary" type="submit">백테스트 실행 <span>↗</span></button></form>
+          <div id="backtest-results" class="research-results"></div>
+        </article>
+        <article class="list-section settings-panel" data-settings-panel="display" hidden>
+          <div class="card-head"><h2 tabindex="-1">화면 및 모션</h2></div>
+          <div class="preference-row">
+            <label for="pref-start-view">시작 화면</label>
+            <select id="pref-start-view" data-preference="startView"><option value="home">홈</option><option value="overview">모의투자</option><option value="markets">마켓 워치</option><option value="decisions">뉴스</option><option value="strategy">전략</option></select>
+          </div>
+          <div class="preference-row">
+            <div><label for="pref-reduce-motion">동작 줄이기</label><p>스크롤과 마인드맵 확대 효과를 줄입니다.</p></div>
+            <label class="switch-control market-switch"><input id="pref-reduce-motion" type="checkbox" role="switch" data-preference="reduceMotion"><span class="switch-track" aria-hidden="true"></span></label>
+          </div>
+        </article>
+        <article class="list-section settings-panel" data-settings-panel="charts" hidden>
+          <div class="card-head"><h2 tabindex="-1">마켓 차트</h2></div>
+          <div class="preference-row">
+            <label for="pref-chart-period">기본 차트 기간</label>
+            <select id="pref-chart-period" data-preference="chartPeriod"><option value="live">실시간</option><option value="1d">1일</option><option value="1w">1주</option><option value="1m">1개월</option><option value="3m">3개월</option></select>
+          </div>
+          <div class="preference-row">
+            <label for="pref-chart-style">기본 차트 형태</label>
+            <select id="pref-chart-style" data-preference="chartStyle"><option value="candles">캔들</option><option value="line">선 그래프</option></select>
+          </div>
+        </article>
+        <article class="list-section settings-panel" data-settings-panel="news" hidden>
+          <div class="card-head"><h2 tabindex="-1">뉴스 표시</h2></div>
+          <div class="preference-row">
+            <label for="pref-news-symbol">뉴스 탭 기본 종목</label>
+            <select id="pref-news-symbol" data-preference="newsSymbol" disabled><option value="">첫 관심 종목</option></select>
+          </div>
+          <div class="preference-row">
+            <div><label for="pref-news-refresh">뉴스 자동 새로고침</label><p>홈과 뉴스 탭에서 2분마다 확인합니다.</p></div>
+            <label class="switch-control market-switch"><input id="pref-news-refresh" type="checkbox" role="switch" data-preference="newsAutoRefresh"><span class="switch-track" aria-hidden="true"></span></label>
+          </div>
+        </article>
+        <article class="list-section settings-panel" data-settings-panel="developer" hidden>
+          <div class="card-head"><h2 tabindex="-1">개발자 코멘트</h2></div>
+          <div class="developer-note">
+            <p>PULSAR가 지향하는 방식은 사람이 전략을 구성하고 AI가 매수·매도를 전담하는 것입니다. 정해진 전략에 따라 기계적으로 주문을 실행해 감정적인 매매에서 비롯되는 손실을 줄이는 것이 목표입니다.</p>
+            <p>앞으로 자동매매 알고리즘을 단계적으로 개선하고 서비스 기능을 확장해 나가겠습니다.</p>
+            <a href="https://github.com/KiHyeonLee1121" target="_blank" rel="noopener noreferrer">GitHub · KiHyeonLee1121</a>
+          </div>
+        </article>
+      </section>
+      <footer><span>PULSAR</span><span>합성 시세 / 모의 매매 · 투자 자문이 아닙니다.</span></footer>
+    </main>
+  <dialog id="paper-activity" class="paper-activity-dialog" aria-labelledby="paper-activity-title">
+    <header class="paper-activity-header">
+      <div>
+        <h2 id="paper-activity-title">보유 종목과 주문 내역</h2>
+        <time id="paper-activity-time" hidden></time>
+      </div>
+      <button id="paper-activity-close" class="icon-button" type="button" aria-label="닫기" autofocus>×</button>
+    </header>
+    <div class="paper-activity-body">
+      <p id="paper-activity-status" role="status" hidden></p>
+      <button id="paper-activity-retry" class="secondary" type="button" hidden>다시 조회</button>
+      <div id="paper-activity-content" hidden>
+        <section class="list-section" aria-labelledby="paper-positions-title">
+          <div class="card-head"><h3 id="paper-positions-title">보유 종목</h3><span id="paper-positions-count" class="small-muted"></span></div>
+          <div class="table-scroll" tabindex="0" role="region" aria-label="보유 종목 표">
+            <table><thead><tr><th>자산</th><th>평가손익 (원)</th><th>평가금액 (원)</th><th>수량</th><th>평균 매수가</th><th>현재가</th><th>청산 기준</th></tr></thead><tbody id="positions-table"></tbody></table>
+          </div>
+        </section>
+        <section class="list-section spaced" aria-labelledby="paper-orders-title">
+          <div class="card-head">
+            <div><h3 id="paper-orders-title">매수·매도 현황</h3><p id="paper-orders-limit" hidden>최근 100건 기준</p></div>
+            <div id="paper-order-filter" class="segmented" role="group" aria-label="주문 방향">
+              <button type="button" data-side="ALL" class="selected" aria-pressed="true">전체</button>
+              <button type="button" data-side="BUY" aria-pressed="false">매수</button>
+              <button type="button" data-side="SELL" aria-pressed="false">매도</button>
+            </div>
+          </div>
+          <div class="table-scroll" tabindex="0" role="region" aria-label="매수·매도 주문 표">
+            <table><thead><tr><th>자산</th><th>방향</th><th>상태</th><th>주문 시각</th><th>주문 수량</th><th>체결 수량</th><th>주문가</th><th>관리</th></tr></thead><tbody id="orders-table"></tbody></table>
+          </div>
+        </section>
+      </div>
+    </div>
+  </dialog>
+  <div id="drawer-backdrop" class="drawer-backdrop" hidden></div><aside id="evidence-drawer" class="drawer" aria-label="판단 근거" aria-modal="true" role="dialog" hidden><div class="drawer-header"><div><h2 id="drawer-title">판단 근거</h2></div><button id="drawer-close" class="icon-button" aria-label="닫기">×</button></div><div id="drawer-content"></div></aside>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <div id="auth-overlay" class="auth-overlay" hidden><form id="auth-form" class="auth-card"><div class="brand"><img class="brand-logo" src="/static/pulsar-logo.png" width="768" height="107" alt="PULSAR"></div><h2>워크스페이스에 연결하세요.</h2><p>서버 실행 시 설정한 관리자 토큰을 입력하세요.<br>토큰은 이 탭의 세션에만 보관됩니다.</p><label for="auth-token">관리자 토큰</label><input id="auth-token" type="password" autocomplete="off" placeholder="관리자 토큰 입력" required><div id="auth-error" class="auth-error" role="alert"></div><button class="primary" type="submit">안전하게 연결 <span>→</span></button><div class="auth-foot"><span class="status-dot"></span> 로컬 모의투자 대시보드</div></form></div>
+</body>
+</html>

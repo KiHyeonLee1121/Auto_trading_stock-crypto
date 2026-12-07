@@ -1,0 +1,24 @@
+{
+  "checked_at": "2026-12-06T21:31:40.109434+00:00",
+  "market_count": 917,
+  "ticker_market": "KRW-BTC",
+  "orderbook_levels": 30,
+  "candles": 3,
+  "policy": [
+    {
+      "market": "KRW-BTC",
+      "quote_currency": "KRW",
+      "tick_size": "1000",
+      "supported_levels": [
+        "0",
+        "10000",
+        "100000",
+        "1000000",
+        "10000000"
+      ]
+    }
+  ],
+  "websocket_type": "ticker",
+  "private_requests": 0,
+  "orders_sent": 0
+}

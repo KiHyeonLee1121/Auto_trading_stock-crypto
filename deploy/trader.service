@@ -1,0 +1,14 @@
+[Unit]
+Description=PULSAR multi-asset paper trader
+After=network-online.target
+[Service]
+User=trader
+WorkingDirectory=/opt/multi-asset-trader
+StateDirectory=multi-asset-trader
+UMask=0077
+ExecStart=/opt/multi-asset-trader/.venv/bin/multi-asset-trader --data-dir /var/lib/multi-asset-trader serve --feed synthetic
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+[Install]
+WantedBy=multi-user.target

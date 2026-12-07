@@ -1,0 +1,1 @@
+{"decisions":[{"id":"demo-1","symbol":"DEMO","timestamp":"2025-03-04T09:05:00+09:00","expires_at":"2025-03-04T09:10:00+09:00","action":"BUY","reference_price":10000,"quantity":2,"fees":10,"ai_cost":0}],"outcomes":[{"decision_id":"demo-1","symbol":"DEMO","timestamp":"2025-03-04T09:11:00+09:00","price":10050,"event_occurred":true}]}
