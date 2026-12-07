@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="src/trader/static/pulsar-logo.png" width="420" alt="PULSAR logo">
+  <img src="docs/pulsar-banner.png" width="660" alt="PULSAR logo">
 </p>
 
 # PULSAR
