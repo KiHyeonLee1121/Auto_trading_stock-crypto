@@ -36,6 +36,9 @@ class Tick(Model):
     ts: AwareDatetime
     bid: Positive | None = None
     ask: Positive | None = None
+    book_ts: AwareDatetime | None = None
+    bid_levels: tuple[tuple[Positive, Money], ...] = Field(default=(), max_length=30)
+    ask_levels: tuple[tuple[Positive, Money], ...] = Field(default=(), max_length=30)
     volume: Money = Decimal(0)
     liquidity_krw: Money = Decimal(0)
     imbalance: Annotated[float, Field(ge=-1, le=1)] = 0
@@ -94,6 +97,7 @@ class Portfolio(Model):
     reserved_by_market: dict[str, Decimal] = Field(default_factory=dict)
     reserved_sell: dict[str, Decimal] = Field(default_factory=dict)
     kill_switch: bool = False
+    entries_paused: bool = False
     halt_reason: str = ""
     reconciled: bool = True
     realized_pnl_krw: Decimal = Decimal(0)

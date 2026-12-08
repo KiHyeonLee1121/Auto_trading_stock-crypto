@@ -317,6 +317,8 @@ def test_paper_strategy_selection_changes_next_signal_and_preserves_existing_pos
         assert state["strategy"]["version"] == "short-swing-v4"
         assert {x["runtime_id"] for x in state["strategies"] if x["selectable"]} == {
             "short-swing-v4",
+            "cost-aware-swing-v5",
+            "net-trade-filter-v1",
             "donchian-swing-v1",
             "qlib-lightgbm-v1",
             "short-swing-v3",
@@ -399,3 +401,18 @@ def test_qlib_paper_selection_requires_a_forecast_and_preserves_trade_plan(tmp_p
         monkeypatch.setattr(rt.qlib_model, "score", lambda *_: .005)
         assert evaluate()["action"] == "BUY"
         assert rt.store.portfolio().positions[quote.symbol].trade_plan.version == QLIB_VERSION
+
+
+def test_entry_pause_is_distinct_from_reconciled_halt(client):
+    rt = client.app.state.runtime
+    assert client.patch("/api/paper-entries", headers=HEAD, json={"entries_paused": True}).status_code == 200
+    p = rt.store.portfolio()
+    assert p.entries_paused and not p.kill_switch
+    p.reconciled, p.halt_reason = False, "unresolved_order"
+    rt.store.save_portfolio(p)
+    assert client.post("/api/control", headers=HEAD, json={"kill_switch": False}).status_code == 409
+    client.portal.call(rt.execution.reconcile)
+    state = client.get("/api/state", headers=HEAD).json()
+    assert state["controls"]["resume_allowed"] and state["controls"]["halt_reason"] == "unresolved_order"
+    assert client.post("/api/control", headers=HEAD, json={"kill_switch": False}).status_code == 200
+    assert rt.store.portfolio().entries_paused

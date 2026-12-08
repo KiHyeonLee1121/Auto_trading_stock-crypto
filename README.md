@@ -49,10 +49,16 @@ The JSON input maps symbols such as KRW-BTC to arrays of one-minute [Upbit candl
 
 ## Development
 
+**Settings → Strategy Validation** compares strategies over captured Upbit quotes and can run forward comparisons in independent paper accounts. Upbit paper execution uses the first published order book after a simulated delay, supports partial fills, and expires unfilled quantities. The normal automation switch pauses new entries while protective exits remain active. Use the separate order-stop control for a full halt and manual recovery after reconciliation.
+
+The `train-net` command evaluates the optional LightGBM filter using completed trades from the cost-aware baseline. It drops overlapping labels at chronological boundaries and compares the holdout against the rule baseline and a linear model. The command writes a model only after validation. It requires the LightGBM extra and tape coverage across at least 30 days with completed baseline trades. Restart the server after a model is written.
+
 ~~~powershell
 .\.venv\Scripts\python.exe -m pytest -q
 .\.venv\Scripts\multi-asset-trader.exe --data-dir data-smoke paper-smoke --steps 180
 .\.venv\Scripts\multi-asset-trader.exe backtest history.csv --periods-per-year 252 --output result.json
+.\.venv\Scripts\multi-asset-trader.exe --data-dir data paper-replay --minutes 60
+.\.venv\Scripts\multi-asset-trader.exe --data-dir data train-net --days 60
 ~~~
 
 The historical CSV backtest expects timezone-aware timestamps, open and close prices, and point-in-time FX for non-KRW assets. The dashboard's backtest example uses synthetic data.

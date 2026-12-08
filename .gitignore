@@ -9,6 +9,9 @@ admin-token.txt
 credentials.enc
 qlib-training/
 qlib-lightgbm.json
+net-trade-filter.json
+net-filter-evaluation.json
+paper-replay.json
 upbit-minute.json
 .env
 *.db*

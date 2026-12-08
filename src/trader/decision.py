@@ -218,6 +218,7 @@ class DecisionEngine:
     def __init__(self, store, provider, budget, high_provider=None):
         self.store, self.provider, self.budget = store, provider, budget
         self.high_provider = high_provider
+        self.protection_provider = LocalDecisionProvider()
         self.lock = asyncio.Lock()
 
     async def decide(self, event, tick, extra, now):
@@ -226,6 +227,8 @@ class DecisionEngine:
             if cached:
                 return Decision.model_validate(cached)
             provider = self.high_provider if self.high_provider and event.score >= 85 else self.provider
+            if extra.get("position_quantity", 0) > 0 and extra.get("local_strategy", {}).get("planned_exit"):
+                provider = self.protection_provider
             context = {
                 "event": event.model_dump(mode="json"),
                 "tick": tick.model_dump(mode="json"),

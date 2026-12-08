@@ -39,12 +39,49 @@ def main():
     replay.add_argument("csv", type=Path)
     replay.add_argument("--periods-per-year", type=int, required=True)
     replay.add_argument("--output", type=Path, default=Path("backtest-result.json"))
+    captured = sub.add_parser("paper-replay", help="Compare strategies over captured Upbit quotes")
+    captured.add_argument("--minutes", type=int, default=60)
+    captured.add_argument("--output", type=Path, default=Path("paper-replay.json"))
+    train_net = sub.add_parser("train-net", help="Train and validate the LightGBM net-return filter on the local tape")
+    train_net.add_argument("--days", type=int, default=60)
+    train_net.add_argument("--output", type=Path, default=Path("net-filter-evaluation.json"))
     smoke = sub.add_parser("paper-smoke")
     smoke.add_argument("--steps", type=int, default=180)
     feedback = sub.add_parser("feedback", help="Evaluate dated decision and outcome records")
     feedback.add_argument("input", type=Path, help="JSON object with decisions and outcomes arrays")
     feedback.add_argument("--register-candidate", action="store_true")
     args = parser.parse_args()
+    if args.command in {"paper-replay", "train-net"}:
+        import sqlite3
+        from contextlib import closing
+        from datetime import timedelta
+
+        from trader.domain import Portfolio, RiskPolicy, utcnow
+        from trader.research.paper_replay import run_paper_replay
+
+        db_path = args.data_dir.resolve() / "trader.db"
+        if not db_path.is_file():
+            parser.error("Use the Upbit paper server's data directory")
+        with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)) as db:
+            config = dict(db.execute("SELECT key, value FROM kv WHERE key IN ('portfolio', 'risk')"))
+        policy = RiskPolicy.model_validate_json(config.get("risk", "{}"))
+        capital = Portfolio.model_validate_json(config.get("portfolio", "{}")).initial_equity_krw
+        training = args.command == "train-net"
+        end = utcnow()
+        duration = timedelta(days=args.days) if training else timedelta(minutes=args.minutes)
+        if duration <= timedelta(0):
+            parser.error("Replay duration must be positive")
+        try:
+            report, rows = asyncio.run(run_paper_replay(args.data_dir, policy, capital, end - duration, end, training_only=training))
+            if training:
+                from trader.research.net_training import train_net_filter
+
+                report["training"] = train_net_filter(rows, args.data_dir)
+        except (ValueError, ImportError) as exc:
+            parser.error(str(exc))
+        args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
+        print(args.output.resolve())
+        return
     if args.command == "feedback":
         from trader.research.feedback import analyze_outcomes, propose_candidate
         from trader.research.strategies import StrategyRegistry

@@ -13,6 +13,8 @@ class RiskEngine:
             r.append("kill_switch")
         if p.halt_reason or not p.reconciled:
             r.append("account_unreconciled")
+        if order.side == "BUY" and p.entries_paused:
+            r.append("entries_paused")
         if not cfg.enabled_markets.get(order.market, False):
             r.append("market_disabled")
         if order.symbol in cfg.disabled_symbols:
@@ -24,6 +26,8 @@ class RiskEngine:
             r.append("stale_market_data")
         if age < -2:
             r.append("future_market_data")
+        if tick.book_ts and not -2 <= (now - tick.book_ts).total_seconds() <= cfg.max_data_age_seconds:
+            r.append("stale_orderbook")
         if now >= order.valid_until:
             r.append("decision_expired")
         if not tick.market_open:

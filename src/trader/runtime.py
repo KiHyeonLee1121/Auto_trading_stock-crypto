@@ -15,13 +15,16 @@ import httpx
 from trader.decision import MODEL_RATES, Budget, DecisionEngine, LocalDecisionProvider, ResponsesProvider
 from trader.domain import Event, OrderIntent, RiskPolicy, Tick, uid, utcnow
 from trader.events import AdaptiveDetector, EventQueue
-from trader.execution import ExecutionEngine, PaperBroker
+from trader.execution import DepthPaperBroker, ExecutionEngine, PaperBroker
 from trader.local_strategy import (
     BENCHMARKS,
     COOLDOWN_MINUTES,
+    COST_AWARE_VERSIONS,
+    COST_SWING_VERSION,
     MANAGED_VERSIONS,
     MARKET_RISK_FRACTION,
     MAX_NEW_POSITIONS,
+    NET_FILTER_VERSION,
     PAPER_VERSIONS,
     PORTFOLIO_RISK_FRACTION,
     QLIB_VERSION,
@@ -39,6 +42,8 @@ from trader.local_strategy import (
 )
 from trader.qlib_lightgbm import LocalLightGBM
 from trader.research.backtest import Backtester, Bar, Signal
+from trader.research.market_tape import MarketTape
+from trader.research.net_filter import NetTradeFilter, net_inputs
 from trader.research.strategies import StrategyRegistry
 from trader.store import Store
 from trader.strategy_catalog import ARCHIVE_INFO, PAPER_CATALOG
@@ -64,7 +69,7 @@ def rotating_batch(symbols, cursor, size):
 
 
 class Runtime:
-    def __init__(self, data_dir, feed="synthetic", provider=None, budget_config=None, public_watchlist=False):
+    def __init__(self, data_dir, feed="synthetic", provider=None, budget_config=None, public_watchlist=False, *, replay=False):
         if feed not in {"synthetic", "upbit", "toss", "brokers"}:
             raise ValueError("Unsupported feed")
         self.data_dir = Path(data_dir)
@@ -82,7 +87,8 @@ class Runtime:
             self.credentials = Vault(self.data_dir / "credentials.enc", master.encode()).read()
             if not all(self.credentials.get(k) for k in ("toss_client_id", "toss_client_secret")):
                 raise ValueError("Toss credentials missing from vault")
-        self.store = Store(self.data_dir / "trader.db")
+        self.replay = replay
+        self.store = Store(":memory:" if replay else self.data_dir / "trader.db")
         old_feed = self.store.get("feed")
         if old_feed and old_feed != feed:
             self.store.close()
@@ -112,9 +118,10 @@ class Runtime:
             "SELECT ts FROM audit WHERE kind = 'operator_risk_update' ORDER BY seq DESC LIMIT 1"
         ).fetchone()
         self.risk_applied_at = last_risk["ts"] if last_risk else None
-        self.execution = ExecutionEngine(
-            self.store, PaperBroker(self.policy.fee_bps, self.policy.slippage_bps), self.policy
-        )
+        broker_class = DepthPaperBroker if feed in {"upbit", "brokers"} else PaperBroker
+        self.execution = ExecutionEngine(self.store, broker_class(self.policy.fee_bps, self.policy.slippage_bps), self.policy)
+        self.market_tape = MarketTape(self.data_dir) if feed in {"upbit", "brokers"} and not replay else None
+        self.shadow = None
         self.budget = Budget(self.store, **((budget_config or {}) | self.store.get("budget_config", {})))
         self.default_provider = provider or LocalDecisionProvider()
         self.ai_key = os.environ.get("OPENAI_API_KEY")
@@ -126,6 +133,7 @@ class Runtime:
         self.ticks = {}
         self.strategy_bars = {}
         self.qlib_model = LocalLightGBM(self.data_dir)
+        self.net_filter = NetTradeFilter(self.data_dir)
         self.synthetic_bars = SimulatedBars()
         self.evaluated_bar = {}
         self.last_exit_check = {}
@@ -134,13 +142,14 @@ class Runtime:
         self.last_ingested = {}
         self.strategy_requests = {}
         self.health = {"feed": "starting", "decision": "local-rule", "worker": "idle"}
-        self.registry = StrategyRegistry(self.data_dir / "strategies.db")
+        self.registry = StrategyRegistry(":memory:" if replay else self.data_dir / "strategies.db")
         if not self.registry.list():
             self.registry.register("baseline-v1", {"warmup": 30, "cooldown": 60, "position_fraction": 0.03})
         registered = {c.name for c in self.registry.list()}
         for version in PAPER_VERSIONS:
             if version not in registered:
-                self.registry.register(version, {"markets": ["CRYPTO", "US", "KR"], "version": version})
+                markets = ["CRYPTO"] if version in COST_AWARE_VERSIONS or version == QLIB_VERSION else ["CRYPTO", "US", "KR"]
+                self.registry.register(version, {"markets": markets, "version": version})
         selected = self.store.get("paper_strategy_version")
         self.paper_strategy_version = selected if selected in PAPER_VERSIONS else VERSION
         self.tasks = []
@@ -216,6 +225,8 @@ class Runtime:
             )
             if entry.name == QLIB_VERSION:
                 detail = detail | {"rules": {"모델 상태": self.qlib_model.status} | detail["rules"]}
+            if entry.name == NET_FILTER_VERSION:
+                detail = detail | {"rules": {"모델 상태": self.net_filter.status} | detail["rules"]}
             rows.append(item | {"detail": detail, "selectable": bool(spec), "runtime_id": entry.name if spec else None})
         order = {v: i for i, v in enumerate(PAPER_VERSIONS)}
         return sorted(rows, key=lambda row: order.get(row["runtime_id"], len(order)))
@@ -275,11 +286,16 @@ class Runtime:
                         broker = self.brokers[market]
                         self.strategy_requests[symbol] = utcnow()
                         if market == "CRYPTO":
-                            rows = await broker.candles(symbol, count=21)
+                            rows = await broker.candles(symbol, count=66)
                         else:
                             rows = (await broker.candles(symbol, count=21))["result"]["candles"]
-                        bars = parse_broker_bars(rows, market, utcnow())
-                        if bars:
+                        received_at = utcnow()
+                        bars = parse_broker_bars(rows, market, received_at)
+                        if bars and bars != self.strategy_bars.get(symbol):
+                            if self.market_tape and market == "CRYPTO":
+                                self.market_tape.bars(received_at, symbol, bars)
+                                if self.shadow:
+                                    self.shadow.offer(received_at, "bars", symbol, bars)
                             self.strategy_bars[symbol] = bars
                     except (ArithmeticError, KeyError, ValueError, TypeError, httpx.HTTPError, RuntimeError):
                         self.health["strategy_bars"] = "일부 종목 봉 갱신 지연"
@@ -327,12 +343,15 @@ class Runtime:
                 return None, "직전 청산 직후 재진입 대기"
         return build_trade_plan(tick.market, data, tick, self.policy, version=version)
 
-    def local_trigger(self, tick, pos, now):
+    def local_trigger(self, tick, pos, now, *, protective_only=False):
         if not tick.market_open or not self.policy.enabled_markets.get(tick.market, False):
             return None
-        data = self.strategy_data(tick, now)
+        single_entry_check = not pos and self.paper_strategy_version in COST_AWARE_VERSIONS
+        data = None if protective_only else self.strategy_data(tick, now)
         last = self.evaluated_bar.get(tick.symbol)
-        due = data and (not last or last[0] != data["bar_at"] or (now - last[1]).total_seconds() >= 15)
+        due = data and (not last or last[0] != data["bar_at"] or (
+            not single_entry_check and (now - last[1]).total_seconds() >= 15
+        ))
         position_return, age = self.position_stats(pos, now, tick)
         risk_check = bool(pos and self.position_exit(pos, position_return, age))
         previous_check = self.last_exit_check.get(tick.symbol)
@@ -351,6 +370,7 @@ class Runtime:
             score=90 if risk_check else 65,
             ts=tick.ts,
             reason="보유 위험 재평가" if risk_check else "완료 봉·최신 호가 기준 단기 신호 평가",
+            features={key: value for key, value in (data or {}).items() if type(value) in (int, float)},
         )
 
     async def _refresh_quotes(self, fetch, interval):
@@ -370,6 +390,10 @@ class Runtime:
         if provider_client is not None and provider_client is not self.http:
             await provider_client.aclose()
         self.registry.close()
+        if self.shadow:
+            await self.shadow.stop()
+        if self.market_tape:
+            self.market_tape.close()
         self.store.close()
 
     def synthetic_batch(self, now):
@@ -407,13 +431,17 @@ class Runtime:
             )
         return batch
 
-    async def ingest(self, tick):
-        now = utcnow()
+    async def ingest(self, tick, *, received_at=None):
+        now = received_at or utcnow()
         prior = self.ticks.get(tick.symbol)
-        if prior and tick.ts <= prior.ts:
+        if prior and (tick.ts, tick.book_ts or tick.ts) <= (prior.ts, prior.book_ts or prior.ts):
             return
-        if (tick.ts - now).total_seconds() > 2:
+        if (max(tick.ts, tick.book_ts or tick.ts) - now).total_seconds() > 2:
             return
+        if self.market_tape and tick.source == "upbit-live":
+            self.market_tape.append(now, "tick", tick.symbol, tick)
+            if self.shadow:
+                self.shadow.offer(now, "tick", tick.symbol, tick)
         tick = tick.model_copy(
             update={"external_share_allowed": tick.source in self.settings.get("licensed_market_sources", [])}
         )
@@ -448,10 +476,16 @@ class Runtime:
                 p.daily_buy_stop = True
             p.peak_equity_krw = max(p.peak_equity_krw, p.equity_krw)
             self.store.save_portfolio(p)
-        if self.decision.provider.external:
-            event = self.detector.update(tick, held=tick.symbol in p.positions)
-        else:
-            event = self.local_trigger(tick, p.positions.get(tick.symbol), strategy_clock)
+        if isinstance(self.execution.broker, DepthPaperBroker) and self.execution.broker.pending:
+            await self.execution.advance_paper_book(tick, now)
+            p = self.store.portfolio()
+        event = None
+        if p.reconciled and not (p.kill_switch or p.halt_reason):
+            external = self.decision.provider.external
+            event = self.local_trigger(tick, p.positions.get(tick.symbol), strategy_clock,
+                                       protective_only=p.entries_paused or external)
+            if not event and external and not p.entries_paused:
+                event = self.detector.update(tick, held=tick.symbol in p.positions)
         if event:
             self.queue.push(event)
             self.store.record("event", event)
@@ -470,9 +504,14 @@ class Runtime:
         if not tick or (now - event.ts).total_seconds() > 60:
             return
         p = self.store.portfolio()
-        if p.kill_switch or p.halt_reason:
+        if p.kill_switch or p.halt_reason or not p.reconciled:
             return
         pos = p.positions.get(event.symbol)
+        position_return, age = self.position_stats(pos, now, tick)
+        position_exit = self.position_exit(pos, position_return, age) if pos else None
+        protective = bool(position_exit)
+        if (p.entries_paused or event.kind == "position_risk") and not protective:
+            return
         relevant_news = [
             x
             for x in self.store.records("news", 30)
@@ -483,22 +522,26 @@ class Runtime:
             not x.get("external_llm_allowed") for x in relevant_news
         ):
             tick = tick.model_copy(update={"external_share_allowed": False})
-        if self.ai_model != "local" and not self.decision.provider.external:
+        if self.ai_model != "local" and not self.decision.provider.external and not protective:
             self.health["decision"] = "external_model_not_configured"
             return
-        position_return, age = self.position_stats(pos, now, tick)
         strategy_data = self.strategy_data(tick, now)
-        using_local = isinstance(self.decision.provider, LocalDecisionProvider)
+        using_local = protective or isinstance(self.decision.provider, LocalDecisionProvider)
         version = self.paper_strategy_version
         if pos:
             version = pos.trade_plan.version if pos.trade_plan else (pos.strategy_version or SWING_VERSION)
         planned_entry = using_local and version in MANAGED_VERSIONS and not pos
         plan, entry_block = self.entry_plan(tick, strategy_data, now, version) if planned_entry else (None, None)
+        model_inputs = None
+        if planned_entry and version in COST_AWARE_VERSIONS and strategy_data and tick.source == "upbit-live":
+            model_inputs = net_inputs(strategy_data, plan)
+            strategy_data = strategy_data | {"cost_swing_input": True}
+            if version == NET_FILTER_VERSION:
+                strategy_data["net_forecast"] = self.net_filter.predict(tick.symbol, now, model_inputs)
         if planned_entry and version == QLIB_VERSION and strategy_data and tick.source == "upbit-live":
             score = self.qlib_model.score(tick.symbol, self.strategy_bars.get(tick.symbol, ()))
             cost = float(plan.estimated_cost) if plan else 0
             strategy_data = strategy_data | {"qlib_forecast": score, "qlib_threshold": max(.002, cost + .0005)}
-        position_exit = self.position_exit(pos, position_return, age) if pos and using_local else None
         option = self.option_flow(tick.symbol, now)
         decision = await self.decision.decide(
             event,
@@ -545,7 +588,9 @@ class Runtime:
                 and -2 <= (now - quote.fx_ts).total_seconds() <= self.policy.max_fx_age_seconds
             )
 
-        if decision.action == "BUY" and tick.symbol not in p.positions and len(p.positions) >= MAX_NEW_POSITIONS:
+        active_buys = [order for order in self.store.active_orders() if order.side == "BUY"] if decision.action == "BUY" else []
+        held_or_pending = p.positions.keys() | {order.symbol for order in active_buys}
+        if decision.action == "BUY" and tick.symbol not in held_or_pending and len(held_or_pending) >= MAX_NEW_POSITIONS:
             self.store.audit("position_count_limit", {"decision_id": decision.id})
             return
         if decision.action == "BUY" and not all(fresh(symbol) for symbol in p.positions):
@@ -553,24 +598,25 @@ class Runtime:
             return
         fraction = Decimal(str(decision.position_fraction))
         fx = tick.fx_rate or Decimal(1)
+        depth_execution = isinstance(self.execution.broker, DepthPaperBroker) and tick.source == "upbit-live"
         if decision.action == "SELL":
             pos = p.positions.get(event.symbol)
             if not pos:
                 return
-            execution_price = tick.bid if pos.trade_plan and tick.bid else tick.price
+            execution_price = tick.bid if (pos.trade_plan or depth_execution) and tick.bid else tick.price
             quantity = min(
                 pos.quantity * min(Decimal(1), fraction / FULL_EXIT_FRACTION),
                 self.policy.max_order_krw / (execution_price * fx),
             )
         else:
             fraction = min(fraction, self.policy.strategy_buy_fraction)
-            execution_price = tick.ask if plan and tick.ask else tick.price
+            execution_price = tick.ask if (plan or depth_execution) and tick.ask else tick.price
             planned_size = min(p.equity_krw * fraction, self.policy.max_order_krw)
             quoted_target = planned_size
             if planned_entry:
                 if not plan:
                     return
-                planned_size = size_for_trade(planned_size, p, tick.market, plan)
+                planned_size = size_for_trade(planned_size, p, tick.market, plan, pending=active_buys)
                 self.store.audit(
                     "paper_trade_plan",
                     {
@@ -603,6 +649,8 @@ class Runtime:
             created_at=now,
             valid_until=decision.valid_until,
         )
+        if self.replay and order.side == "BUY" and version == COST_SWING_VERSION and model_inputs:
+            self.store.put("replay_candidate:" + order.id, model_inputs)
         await self.execution.execute(order, tick, now)
 
     async def simulate_steps(self, steps):
@@ -700,6 +748,9 @@ class Runtime:
                         ts=datetime.fromtimestamp(raw["timestamp"] / 1000, timezone.utc),
                         bid=first["bid_price"],
                         ask=first["ask_price"],
+                        book_ts=datetime.fromtimestamp(book["timestamp"] / 1000, timezone.utc),
+                        bid_levels=[(level["bid_price"], level["bid_size"]) for level in units[:10]],
+                        ask_levels=[(level["ask_price"], level["ask_size"]) for level in units[:10]],
                         volume=raw.get("trade_volume", 0),
                         liquidity_krw=liquidity,
                         imbalance=float((bid_size - ask_size) / (bid_size + ask_size)) if bid_size + ask_size else 0,
@@ -708,9 +759,10 @@ class Runtime:
                         external_share_allowed=False,
                     )
                     prior_ts = self.last_ingested.get(symbol)
-                    if not prior_ts or (tick.ts - prior_ts).total_seconds() >= 1:
+                    quote_ts = max(tick.ts, tick.book_ts)
+                    if not prior_ts or (quote_ts - prior_ts).total_seconds() >= 1:
                         await self.ingest(tick)
-                        self.last_ingested[symbol] = tick.ts
+                        self.last_ingested[symbol] = quote_ts
                     retry = 1
             except asyncio.CancelledError:
                 raise
@@ -960,7 +1012,7 @@ class Runtime:
                 "positions": positions,
                 "fees_krw": float(p.total_fees_krw),
             },
-            "ticks": [t.model_dump(mode="json") for t in self.ticks.values()],
+            "ticks": [t.model_dump(mode="json", exclude={"bid_levels", "ask_levels"}) for t in self.ticks.values()],
             "strategy": {
                 "version": self.paper_strategy_version,
                 "local_active": isinstance(self.decision.provider, LocalDecisionProvider),
@@ -990,7 +1042,11 @@ class Runtime:
                 ),
                 "strategy_buy_cap_pct": float(self.policy.strategy_buy_fraction * 100),
             },
-            "controls": {"kill_switch": p.kill_switch, "halt_reason": p.halt_reason},
+            "controls": {
+                "kill_switch": p.kill_switch, "halt_reason": p.halt_reason,
+                "entries_paused": p.entries_paused, "reconciled": p.reconciled,
+                "resume_allowed": p.reconciled and p.halt_reason in {"", "unresolved_order"},
+            },
             "health": self.health,
             "equity_history": self.store.equity_history(now - timedelta(hours=24)),
             "capabilities": [
@@ -1010,6 +1066,8 @@ class Runtime:
                 },
             ],
             "backtests": self.store.records("backtest", 10),
+            "paper_replays": self.store.records("paper_replay", 1),
+            "paper_shadow": self.shadow.report if self.shadow else None,
             "strategies": self.strategy_catalog(),
         }
 

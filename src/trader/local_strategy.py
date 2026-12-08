@@ -14,9 +14,12 @@ from trader.domain import TradePlan
 VERSION = "short-swing-v4"
 CHANNEL_VERSION = "donchian-swing-v1"
 QLIB_VERSION = "qlib-lightgbm-v1"
+COST_SWING_VERSION = "cost-aware-swing-v5"
+NET_FILTER_VERSION = "net-trade-filter-v1"
 SWING_VERSION = "short-swing-v3"
 MARKET_VERSION = "market-rules-v2"
-MANAGED_VERSIONS = (VERSION, CHANNEL_VERSION, QLIB_VERSION)
+COST_AWARE_VERSIONS = (COST_SWING_VERSION, NET_FILTER_VERSION)
+MANAGED_VERSIONS = (VERSION, *COST_AWARE_VERSIONS, CHANNEL_VERSION, QLIB_VERSION)
 PAPER_VERSIONS = (*MANAGED_VERSIONS, SWING_VERSION, MARKET_VERSION)
 V2_STOPS = {"CRYPTO": -0.025, "US": -0.018, "KR": -0.015}
 
@@ -159,6 +162,12 @@ def features(bars, benchmark, tick, now, *, simulated=False):
     return {
         "atr_fraction": atr / prev.close,
         "slow_trend": current.close / window[0].close - 1,
+        "trend_30": current.close / bars[-31].close - 1 if (
+            len(bars) >= 31 and current.start - bars[-31].start == timedelta(seconds=30 * interval)
+        ) else None,
+        "trend_60": current.close / bars[-61].close - 1 if (
+            len(bars) >= 61 and current.start - bars[-61].start == timedelta(seconds=60 * interval)
+        ) else None,
         "bar_at": current.start.isoformat(),
         "momentum": momentum,
         "volume_ratio": current.volume / normal_volume,
@@ -194,6 +203,8 @@ def build_trade_plan(market, data, tick, policy, *, version=VERSION):
         return None, "급격한 1분 변동 이후 추격 진입 보류"
     if market != "KR" and data["slow_trend"] < -max(float(atr) * 3, 0.0015):
         return None, "15봉 방향과 단기 반등 방향이 어긋남"
+    if version in COST_AWARE_VERSIONS and cost > stop * Decimal(".35"):
+        return None, "왕복 예상 비용이 변동성 손절 폭의 35%를 초과"
     risk = stop + cost
     return TradePlan(
         version=version,
@@ -208,7 +219,7 @@ def build_trade_plan(market, data, tick, policy, *, version=VERSION):
     ), None
 
 
-def size_for_trade(target_krw, portfolio, market, plan):
+def size_for_trade(target_krw, portfolio, market, plan, *, pending=()):
     equity = portfolio.equity_krw
 
     def at_risk(p):
@@ -218,6 +229,12 @@ def size_for_trade(target_krw, portfolio, market, plan):
 
     total = sum((at_risk(p) for p in portfolio.positions.values()), Decimal(0))
     market_total = sum((at_risk(p) for p in portfolio.positions.values() if p.market == market), Decimal(0))
+    for order in pending:
+        risk = order.trade_plan.risk_fraction if order.trade_plan else Decimal(str(-EXITS[order.market]["stop"])) + Decimal(".003")
+        amount = (order.quantity - order.filled_quantity) * order.price * order.fx_rate * risk
+        total += amount
+        if order.market == market:
+            market_total += amount
     budget = max(
         Decimal(0),
         min(
@@ -323,6 +340,24 @@ def local_signal(
             return "HOLD", 0, "정규장 초반·마감 직전 신규 진입 유보"
     if option and option.bearish:
         return "HOLD", 0, "신규 매수 보류 · 풋 옵션에 신규 매수 집중"
+    if version in COST_AWARE_VERSIONS:
+        if market != "CRYPTO" or not data.get("cost_swing_input"):
+            return "HOLD", 0, "업비트 완결 분봉·호가 확인 대기"
+        medium, longer = data["trend_30"], data["trend_60"]
+        if medium is None or longer is None:
+            return "HOLD", 0, "연속 61개 완료 분봉 대기"
+        confirmed = data["breakout"] or (data["prior_gap"] <= .002 and data["last_return"] >= .0004)
+        if not (data["slow_trend"] > 0 and medium > 0 and longer >= -.002
+                and 0 <= gap <= .008 and v >= 1.10 and book >= .05 and confirmed):
+            return "HOLD", 0, "15·30·60분 추세, 거래량 또는 진입 호가 미충족 · " + detail
+        if version == NET_FILTER_VERSION:
+            forecast = data.get("net_forecast")
+            if forecast is None:
+                return "HOLD", 0, "표본외 검증을 통과한 순손익 모델 대기"
+            if forecast <= .0002:
+                return "HOLD", 0, f"비용 차감 예상 순수익 {forecast:+.3%} · 진입 여유 미달"
+            return "BUY", .05, f"추세 확인 · 비용 차감 예상 순수익 {forecast:+.3%}"
+        return "BUY", .05, "15·30·60분 추세와 거래량·호가 확인 · " + detail
     if version == QLIB_VERSION:
         forecast = data.get("qlib_forecast")
         if forecast is None:

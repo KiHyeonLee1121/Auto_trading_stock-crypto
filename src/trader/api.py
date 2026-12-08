@@ -1,3 +1,4 @@
+import asyncio
 import hmac
 from contextlib import asynccontextmanager
 from datetime import timedelta
@@ -13,6 +14,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from trader.domain import RiskPolicy, utcnow
 from trader.local_strategy import PAPER_VERSIONS, OptionFlow
 from trader.research.dashboard_news import WatchlistNews
+from trader.research.paper_replay import PaperShadow, run_paper_replay
 from trader.runtime import Runtime
 from trader.security import InstanceLock
 from trader.watchlist import WATCHLIST
@@ -21,6 +23,11 @@ from trader.watchlist import WATCHLIST
 class ControlRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     kill_switch: bool
+
+
+class EntryControlRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    entries_paused: bool
 
 
 class AISettingsRequest(BaseModel):
@@ -40,6 +47,16 @@ class BacktestRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     symbol: str = "KRW-BTC"
     bars: int = Field(default=300, ge=30, le=5000)
+
+
+class ReplayRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    minutes: int = Field(default=60, ge=5, le=180)
+
+
+class ShadowRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    running: bool
 
 
 def create_app(
@@ -65,6 +82,8 @@ def create_app(
                 data_dir, feed=feed, provider=provider, budget_config=budget_config, public_watchlist=public_watchlist
             )
             app.state.watchlist_news = WatchlistNews()
+            app.state.replay_lock = asyncio.Lock()
+            app.state.shadow_lock = asyncio.Lock()
             if start_background:
                 await app.state.runtime.start()
             try:
@@ -152,18 +171,32 @@ def create_app(
     @app.post("/api/control")
     async def control(body: ControlRequest):
         rt = app.state.runtime
-        p = rt.store.portfolio()
-        if not body.kill_switch:
-            if not p.reconciled:
-                raise HTTPException(409, "미확정 주문 대조가 필요합니다.")
-            if p.halt_reason not in {"", "unresolved_order"}:
-                raise HTTPException(409, "장애 원인을 해결하고 재시작해야 합니다.")
-            p.halt_reason = ""
-        p.kill_switch = body.kill_switch
-        with rt.store.transaction():
-            rt.store.save_portfolio(p)
-            rt.store.audit("operator_control", body.model_dump())
-        return {"kill_switch": p.kill_switch}
+        async with rt.execution.lock:
+            p = rt.store.portfolio()
+            if not body.kill_switch:
+                if not p.reconciled:
+                    raise HTTPException(409, "미확정 주문 대조가 필요합니다.")
+                if p.halt_reason not in {"", "unresolved_order"}:
+                    raise HTTPException(409, "장애 원인을 해결하고 재시작해야 합니다.")
+                p.halt_reason = ""
+            p.kill_switch = body.kill_switch
+            with rt.store.transaction():
+                rt.store.save_portfolio(p)
+                rt.store.audit("operator_control", body.model_dump())
+        return {"kill_switch": p.kill_switch, "halt_reason": p.halt_reason}
+
+    @app.patch("/api/paper-entries")
+    async def paper_entries(body: EntryControlRequest):
+        rt = app.state.runtime
+        async with rt.execution.lock:
+            p = rt.store.portfolio()
+            if not body.entries_paused and (p.kill_switch or p.halt_reason or not p.reconciled):
+                raise HTTPException(409, "모든 주문 정지를 먼저 해제하세요.")
+            p.entries_paused = body.entries_paused
+            with rt.store.transaction():
+                rt.store.save_portfolio(p)
+                rt.store.audit("operator_entries", body.model_dump())
+        return body
 
     @app.patch("/api/risk")
     async def risk(body: dict):
@@ -276,6 +309,37 @@ def create_app(
             return app.state.runtime.backtest(body.symbol, body.bars)
         except ValueError:
             raise HTTPException(422, "Invalid backtest request") from None
+
+    @app.post("/api/paper-replay")
+    async def paper_replay(body: ReplayRequest):
+        rt = app.state.runtime
+        lock = app.state.replay_lock
+        if lock.locked():
+            raise HTTPException(409, "전략 비교가 진행 중입니다.")
+        end = utcnow()
+        args = (rt.data_dir, rt.policy, rt.store.portfolio().initial_equity_krw, end - timedelta(minutes=body.minutes), end)
+        async with lock:
+            try:
+                report, _ = await asyncio.to_thread(lambda: asyncio.run(run_paper_replay(*args)))
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from None
+            rt.store.record("paper_replay", report)
+        return report
+
+    @app.post("/api/paper-shadow")
+    async def paper_shadow(body: ShadowRequest):
+        rt = app.state.runtime
+        if not rt.market_tape:
+            raise HTTPException(409, "업비트 시세 연결이 필요합니다.")
+        async with app.state.shadow_lock:
+            if body.running:
+                if rt.shadow and rt.shadow.report["running"]:
+                    return rt.shadow.report
+                if rt.shadow:
+                    await rt.shadow.stop()
+                rt.shadow = await PaperShadow.start(rt)
+                return rt.shadow.report
+            return await rt.shadow.stop() if rt.shadow else None
 
     @app.post("/api/option-flow/{symbol}")
     async def option_flow(symbol: str, body: OptionFlow):

@@ -25,6 +25,8 @@ class Store:
             PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;
             CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS orders (id TEXT PRIMARY KEY, decision_id TEXT UNIQUE NOT NULL, value TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS orders_active_state ON orders(json_extract(value, '$.state'))
+            WHERE json_extract(value, '$.state') IN ('SUBMITTING', 'UNKNOWN', 'OPEN', 'PARTIAL');
             CREATE TABLE IF NOT EXISTS records (seq INTEGER PRIMARY KEY, kind TEXT NOT NULL, ts TEXT NOT NULL, value TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS records_kind ON records(kind,seq DESC);
             CREATE INDEX IF NOT EXISTS records_equity_ts ON records(ts) WHERE kind='equity';
@@ -75,6 +77,12 @@ class Store:
             Order.model_validate_json(r["value"])
             for r in self.db.execute("SELECT value FROM orders ORDER BY rowid DESC LIMIT ?", (limit,))
         ]
+
+    def active_orders(self):
+        rows = self.db.execute(
+            "SELECT value FROM orders WHERE json_extract(value, '$.state') IN ('SUBMITTING', 'UNKNOWN', 'OPEN', 'PARTIAL') ORDER BY rowid"
+        )
+        return [Order.model_validate_json(row['value']) for row in rows]
 
     def record(self, kind, data):
         self.db.execute("INSERT INTO records(kind,ts,value) VALUES(?,?,?)", (kind, utcnow().isoformat(), encode(data)))

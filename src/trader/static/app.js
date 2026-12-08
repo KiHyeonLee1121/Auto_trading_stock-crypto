@@ -67,9 +67,9 @@ function empty(target, text = '아직 기록이 없습니다.') { target.replace
 function emptyTable(target, columns, text) { const tr = el('tr'); const td = el('td', text, 'empty-state'); td.colSpan = columns; tr.append(td); target.replaceChildren(tr); }
 function toast(message, error = false) { clearTimeout(toastTimer); $('toast').textContent = message; $('toast').className = `toast${error ? ' error' : ''}`; $('toast').hidden = false; toastTimer = setTimeout(() => { $('toast').hidden = true; }, error ? 6500 : 4000); }
 
-async function api(path, options = {}) {
+async function api(path, { timeoutMs = 15000, ...options } = {}) {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 15000);
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetch(path, { ...options, headers: { 'Accept': 'application/json', ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...(token ? { 'Authorization': `Bearer ${token}` } : {}), ...options.headers }, signal: controller.signal, cache: 'no-store' });
     const data = await response.json().catch(() => ({}));
@@ -503,16 +503,21 @@ function populateRisk(force = false) {
 }
 function human(value) { if (value == null) return '—'; if (typeof value === 'boolean') return value ? '활성' : '비활성'; if (typeof value === 'object') return JSON.stringify(value); return String(value); }
 function renderHealth() {
-  const kill = !!state.controls?.kill_switch;
-  set('engine-status', kill ? '신규 주문 정지' : state.status === 'running' ? '모의 엔진 운용 중' : state.status === 'degraded' ? '운영 상태 확인 필요' : '엔진 정지');
+  const controls = state.controls || {};
+  const kill = !!controls.kill_switch;
+  const halt = controls.halt_reason;
+  const paused = !!controls.entries_paused;
+  const stopped = kill || Boolean(halt);
+  set('engine-status', stopped ? '모든 주문 정지' : paused ? '신규 매수 일시정지' : state.status === 'running' ? '모의 엔진 운용 중' : '운영 상태 확인 필요');
   $('engine-dot').className = `status-dot${kill || state.status === 'stopped' ? ' stopped' : state.status === 'degraded' ? ' failed' : ''}`;
-  set('engine-detail', state.controls?.halt_reason || (state.feed === 'synthetic' ? '합성 시세를 관측합니다.' : '시장 시세로 가상 주문을 평가합니다.'));
-  const halt = state.controls?.halt_reason;
-  const enabled = !kill && !halt;
+  set('engine-detail', halt === 'unresolved_order' ? (controls.reconciled ? '주문 대조가 끝났습니다. 재개를 선택할 수 있습니다.' : '미확정 주문을 대조하고 있습니다.') : halt || (state.feed === 'synthetic' ? '합성 시세를 관측합니다.' : '시장 시세로 가상 주문을 평가합니다.'));
   const toggle = $('kill-button');
-  toggle.setAttribute('aria-checked', String(enabled));
-  toggle.disabled = autoBusy || Boolean(halt && !kill);
-  set('kill-state', halt ? `중단 · ${halt}` : kill ? '모의 주문 정지' : '모의 주문 허용');
+  toggle.setAttribute('aria-checked', String(!paused && !stopped));
+  toggle.disabled = autoBusy || stopped;
+  const hardStop = $('paper-stop-all');
+  hardStop.textContent = stopped ? '주문 처리 재개' : '모든 주문 정지';
+  hardStop.disabled = autoBusy || (stopped && !controls.resume_allowed);
+  set('kill-state', stopped ? '모의 주문 정지' : paused ? '신규 매수 일시정지' : '모의 주문 허용');
   const health = $('health-list'); health.replaceChildren();
   for (const [key, value] of Object.entries(state.health || {})) { const row = el('div', null, 'health-row'); row.append(el('span', key), el('span', human(value))); health.append(row); }
   if (!health.childElementCount) empty(health, '연결 상태 정보가 없습니다.');
@@ -584,6 +589,57 @@ function renderBacktestResults() {
     results.append(card);
   }
   if (!results.childElementCount) empty(results, '첫 백테스트를 실행하면 결과가 표시됩니다.');
+}
+
+let replayDigest = '';
+function renderPaperReplay() {
+  const node = $('paper-replay-results');
+  const report = state.paper_replays?.[0];
+  const digest = JSON.stringify(report || null);
+  if (digest === replayDigest) return;
+  replayDigest = digest;
+  node.replaceChildren();
+  if (!report) {
+    empty(node, '업비트 호가가 기록되면 같은 구간에서 전략을 비교할 수 있습니다.');
+    return;
+  }
+  node.append(el('p', `${time(report.from, true)}–${time(report.through, true)} · ${number(report.quotes)}개 호가 · ${report.symbols.join(', ')}`, 'field-help'));
+  node.append(paperComparisonTable(report.results));
+  node.append(el('p', `수수료 편도 ${report.fee_bps}bp. 1,500ms 행은 슬리피지 가정도 1.5배로 적용합니다. 보유분은 마지막 매수호가로 평가합니다.`, 'field-help'));
+  if (report.results.some(row => row.halt_reason)) node.append(el('p', '일부 전략이 주문 대조 또는 처리 오류로 중단됐습니다.', 'field-help'));
+}
+
+function paperComparisonTable(rows) {
+  const names = Object.fromEntries((state.strategies || []).map(item => [item.runtime_id, item.detail?.title]));
+  const scroll = el('div', null, 'table-scroll');
+  const table = el('table'), head = el('thead'), header = el('tr'), body = el('tbody');
+  for (const label of ['전략', '체결 지연', '순손익', '최대 낙폭', '체결 / 제출', '부분 체결']) {
+    const th = el('th', label); th.scope = 'col'; header.append(th);
+  }
+  head.append(header);
+  for (const row of rows) {
+    const tr = el('tr');
+    for (const value of [names[row.version] || row.version, `${row.delay_ms}ms`, `${signed(row.net_krw)}원 (${pct(row.net_pct)})`,
+      `${decimal.format(row.drawdown_pct)}%`, `${row.filled} / ${row.submitted}`, number(row.partial)]) tr.append(el('td', value));
+    body.append(tr);
+  }
+  table.append(head, body); scroll.append(table);
+  return scroll;
+}
+
+let shadowDigest = '', shadowBusy = false;
+function renderPaperShadow() {
+  const report = state.paper_shadow;
+  const button = $('paper-shadow-toggle');
+  button.disabled = shadowBusy || !['upbit', 'brokers'].includes(state.feed);
+  button.textContent = report?.running ? '병행 관찰 종료' : '병행 관찰 시작';
+  set('paper-shadow-status', report?.error || (report ? `${report.running ? '관찰 중' : '관찰 종료'} · 호가 ${number(report.quotes)}건` : '독립 모의 계좌로 같은 실시간 시세를 비교합니다.'));
+  const digest = JSON.stringify(report?.results || []);
+  if (digest === shadowDigest) return;
+  shadowDigest = digest;
+  const node = $('paper-shadow-results');
+  node.replaceChildren();
+  if (report?.results.length) node.append(paperComparisonTable(report.results));
 }
 
 function renderStrategies() {
@@ -705,7 +761,7 @@ function renderView() {
     if (settingsPage === 'risk') populateRisk();
     else if (settingsPage === 'strategy') renderStrategies();
     else if (settingsPage === 'connections') renderHealth();
-    else if (settingsPage === 'backtest') { renderBacktestSymbols(); renderBacktestResults(); }
+    else if (settingsPage === 'backtest') { renderPaperReplay(); renderPaperShadow(); renderBacktestSymbols(); renderBacktestResults(); }
   } else if (currentView === 'live') {
     renderAIForm(aiForms[1]);
   }
@@ -937,14 +993,13 @@ $('risk-form').addEventListener('submit', async event => {
 });
 $('kill-button').addEventListener('click', async () => {
   if (!state || autoBusy) return;
-  const stop = !state.controls?.kill_switch;
+  const pause = !state.controls?.entries_paused;
   autoBusy = true;
-  $('kill-button').disabled = true;
+  renderHealth();
   try {
-    const result = await api('/api/control', {method:'POST',body:JSON.stringify({kill_switch:stop})});
-    state.controls.kill_switch = result.kill_switch;
-    if (!stop) state.controls.halt_reason = '';
-    toast(stop ? '새 모의 주문을 정지했습니다.' : '모의 자동매매를 재개했습니다.');
+    const result = await api('/api/paper-entries', {method:'PATCH',body:JSON.stringify({entries_paused:pause})});
+    state.controls.entries_paused = result.entries_paused;
+    toast(pause ? '신규 매수를 일시정지했습니다.' : '신규 매수를 재개했습니다.');
     await refresh();
   } catch (error) {
     toast(error.message,true);
@@ -953,10 +1008,42 @@ $('kill-button').addEventListener('click', async () => {
     renderHealth();
   }
 });
+$('paper-stop-all').addEventListener('click', async () => {
+  if (!state || autoBusy) return;
+  const stop = !(state.controls.kill_switch || state.controls.halt_reason);
+  autoBusy = true;
+  renderHealth();
+  try {
+    const result = await api('/api/control', {method:'POST',body:JSON.stringify({kill_switch:stop})});
+    Object.assign(state.controls, result);
+    toast(stop ? '모든 모의 주문을 정지했습니다.' : '모의 주문 처리를 재개했습니다.');
+    await refresh();
+  } catch (error) { toast(error.message, true); }
+  finally { autoBusy = false; renderHealth(); }
+});
 $('backtest-form').addEventListener('submit', async event => {
   event.preventDefault(); const button = event.submitter; button.disabled = true; button.textContent = '실험 실행 중…';
   try { await api('/api/backtest', { method: 'POST', body: JSON.stringify({ symbol: $('backtest-symbol').value, bars: Number($('backtest-bars').value) }) }); toast('합성 데이터 백테스트를 완료했습니다.'); await refresh(); }
   catch (error) { toast(error.message, true); } finally { button.disabled = false; button.replaceChildren(document.createTextNode('백테스트 실행 '), el('span', '↗')); }
+});
+$('paper-replay-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const button = event.submitter;
+  button.disabled = true; button.textContent = '비교 중…';
+  try {
+    const report = await api('/api/paper-replay', {method:'POST', timeoutMs:180000,
+      body:JSON.stringify({minutes:Number($('paper-replay-minutes').value)})});
+    state.paper_replays = [report]; renderPaperReplay();
+  } catch (error) { toast(error.message, true); }
+  finally { button.disabled = false; button.textContent = '실제 시세 비교'; }
+});
+$('paper-shadow-toggle').addEventListener('click', async () => {
+  if (!state || shadowBusy) return;
+  shadowBusy = true; renderPaperShadow();
+  try {
+    state.paper_shadow = await api('/api/paper-shadow', { method:'POST', body:JSON.stringify({running:!state.paper_shadow?.running}) });
+  } catch (error) { toast(error.message, true); }
+  finally { shadowBusy = false; renderPaperShadow(); }
 });
 $('audit-button').addEventListener('click', async () => {
   drawer('감사 로그'); section('조회 중', '서버에서 감사 기록을 불러오고 있습니다.');

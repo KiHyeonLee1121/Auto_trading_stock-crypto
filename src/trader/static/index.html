@@ -87,7 +87,7 @@
       <h2>운용 설정</h2><button class="setting-help-trigger" type="button" popovertarget="paper-settings-help" aria-label="운용 설정 도움말" aria-describedby="paper-settings-help">?</button>
       <div id="paper-settings-help" class="setting-help-note" popover>
         <dl>
-          <div><dt>자동매매</dt><dd>자동매매를 끄면 새 주문이 중단됩니다.</dd></div>
+          <div><dt>자동매매</dt><dd>끄면 신규 매수를 멈추고 손절과 시간 청산은 계속 확인합니다. 모든 주문 정지는 보호 청산까지 멈춥니다.</dd></div>
           <div><dt>1회 매수 상한</dt><dd id="paper-risk-note">저장된 리스크는 다음 새 주문부터 적용됩니다.</dd></div>
           <div><dt>판단 모델</dt><dd id="ai-settings-note">외부 모델을 쓰려면 서버 환경에 OPENAI_API_KEY를 설정하세요.</dd></div>
         </dl>
@@ -95,6 +95,7 @@
     </div>
     <div class="trade-toggle"><span id="kill-state" class="badge muted">상태 확인 중</span>
       <button id="kill-button" type="button" class="switch-control" role="switch" aria-label="모의 자동매매" aria-describedby="kill-state" aria-checked="false" disabled>자동매매<span class="switch-track" aria-hidden="true"></span></button>
+      <button id="paper-stop-all" type="button" class="text-button" aria-describedby="kill-state" disabled>모든 주문 정지</button>
     </div>
   </div>
   <div class="paper-limit-strip" aria-label="현재 적용 중인 모의 리스크">
@@ -225,7 +226,7 @@
             <a href="#settings/strategy"><span class="settings-icon" aria-hidden="true">⑂</span>모의투자 로컬 전략</a>
             <a href="#settings/connections"><span class="settings-icon" aria-hidden="true">↔</span>연결 상태</a>
             <a href="#settings/access"><span class="settings-icon" aria-hidden="true">⊡</span>접속 토큰</a>
-            <a href="#settings/backtest"><span class="settings-icon" aria-hidden="true">◷</span>백테스트 예제</a>
+            <a href="#settings/backtest"><span class="settings-icon" aria-hidden="true">◷</span>전략 검증</a>
             <a href="#settings/display"><span class="settings-icon" aria-hidden="true">▤</span>화면 및 모션</a>
             <a href="#settings/charts"><span class="settings-icon" aria-hidden="true">⌁</span>마켓 차트</a>
             <a href="#settings/news"><span class="settings-icon" aria-hidden="true">≡</span>뉴스 표시</a>
@@ -258,7 +259,16 @@
           <button id="logout" class="secondary" type="button">접속 토큰 변경</button>
         </article>
         <article class="card settings-panel" data-settings-panel="backtest" hidden>
-          <div class="card-head"><div><h2 tabindex="-1">백테스트 예제</h2><p>합성 시세를 사용하는 이동평균 예제입니다.</p></div></div>
+          <div class="card-head"><div><h2 tabindex="-1">전략 검증</h2><p>같은 업비트 호가와 위험 설정으로 여러 전략을 비교합니다.</p></div></div>
+          <form id="paper-replay-form" class="inline-form">
+            <label>최근 기록<select id="paper-replay-minutes"><option value="15">15분</option><option value="60" selected>1시간</option><option value="180">3시간</option></select></label>
+            <button class="primary" type="submit">실제 시세 비교</button>
+          </form>
+          <div id="paper-replay-results" class="research-results" aria-live="polite"></div>
+          <div class="card-head"><div><h3>동시 모의운용</h3><p id="paper-shadow-status">독립 모의 계좌로 같은 실시간 시세를 비교합니다.</p></div>
+            <button id="paper-shadow-toggle" class="secondary" type="button">병행 관찰 시작</button></div>
+          <div id="paper-shadow-results" class="research-results"></div>
+          <div class="card-head"><h3>합성 시세 예제</h3></div>
           <form id="backtest-form" class="inline-form"><label>자산<select id="backtest-symbol"><option value="KRW-BTC">비트코인 · KRW-BTC</option></select></label><label>데이터 수<input id="backtest-bars" type="number" value="300" min="60" max="3000" step="1" required></label><button class="primary" type="submit">백테스트 실행 <span>↗</span></button></form>
           <div id="backtest-results" class="research-results"></div>
         </article>

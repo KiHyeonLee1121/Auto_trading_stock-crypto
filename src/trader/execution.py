@@ -1,9 +1,10 @@
 """Persist intent before network. Uncertain outcomes are reconciled, never resent."""
 
 import asyncio
-from decimal import Decimal
+from datetime import timedelta
+from decimal import ROUND_DOWN, Decimal
 
-from trader.domain import TERMINAL, Order, OrderSnapshot, Position
+from trader.domain import TERMINAL, Order, OrderSnapshot, Position, utcnow
 from trader.risk import RiskEngine
 
 
@@ -39,11 +40,72 @@ class PaperBroker:
         return await self.lookup(order)
 
 
+class DepthPaperBroker(PaperBroker):
+    """Match Upbit limit orders once against a fresh book after simulated latency."""
+
+    def __init__(self, fee_bps, slippage_bps, *, delay_ms=350, clock=utcnow):
+        super().__init__(fee_bps, slippage_bps)
+        self.delay = timedelta(milliseconds=delay_ms)
+        self.clock = clock
+        self.pending = set()
+
+    @staticmethod
+    def uses_depth(order):
+        return order.market == "CRYPTO"
+
+    @staticmethod
+    def deadline(order):
+        return min(order.valid_until, order.created_at + timedelta(seconds=5))
+
+    async def submit(self, order):
+        if not self.uses_depth(order):
+            return await super().submit(order)
+        self.pending.add(order.id)
+        return OrderSnapshot(id=order.id, broker_id="paper-" + order.id, state="OPEN")
+
+    async def lookup(self, order):
+        if order.id in self.pending and self.clock() < self.deadline(order):
+            return OrderSnapshot(id=order.id, broker_id=order.broker_id, state="OPEN")
+        return await self.cancel(order)
+
+    async def cancel(self, order):
+        self.pending.discard(order.id)
+        return await super().lookup(order)
+
+    def match(self, order, tick, now, max_age):
+        if now < order.created_at + self.delay or not tick.book_ts:
+            return None
+        if tick.book_ts < order.created_at or not -2 <= (now - tick.book_ts).total_seconds() <= max_age:
+            return None
+        buying = order.side == "BUY"
+        levels = tick.ask_levels if buying else tick.bid_levels
+        if not levels:
+            return None
+        remaining, gross = order.quantity, Decimal(0)
+        for price, size in levels:
+            if (buying and price > order.price) or (not buying and price < order.price):
+                break
+            adjusted = min(order.price, price * (1 + self.slippage)) if buying else max(
+                order.price, price * (1 - self.slippage)
+            )
+            filled = min(remaining, size).quantize(Decimal(".00000001"), rounding=ROUND_DOWN)
+            gross += filled * adjusted
+            remaining -= filled
+            if not remaining:
+                break
+        filled = order.quantity - remaining
+        average = gross / filled if filled else Decimal(0)
+        return OrderSnapshot(
+            id=order.id, broker_id="paper-" + order.id, state="CANCELED" if remaining else "FILLED",
+            filled_quantity=filled, average_price=average, fee_krw=filled * average * order.fx_rate * self.fee,
+        )
+
+
 class ExecutionEngine:
     def __init__(self, store, broker, policy):
         self.store, self.broker, self.risk = store, broker, RiskEngine(policy)
         self.lock = asyncio.Lock()
-        unresolved = [o for o in store.orders() if o.state in {"SUBMITTING", "UNKNOWN"}]
+        unresolved = [o for o in store.active_orders() if o.state in {"SUBMITTING", "UNKNOWN"}]
         if unresolved:
             p = store.portfolio()
             p.halt_reason = "unresolved_order"
@@ -56,9 +118,7 @@ class ExecutionEngine:
         p.reserved_by_market = {}
         p.reserved_sell = {}
         cushion = Decimal(str(1 + (self.risk.policy.fee_bps + self.risk.policy.slippage_bps) / 10000))
-        for o in self.store.orders(limit=1000000):
-            if o.state in TERMINAL:
-                continue
+        for o in self.store.active_orders():
             remaining = o.quantity - o.filled_quantity
             if o.side == "SELL":
                 p.reserved_sell[o.symbol] = p.reserved_sell.get(o.symbol, Decimal(0)) + remaining
@@ -75,6 +135,11 @@ class ExecutionEngine:
                 return existing
             p = self.store.portfolio()
             reasons = self.risk.check(intent, tick, p, now)
+            if isinstance(self.broker, DepthPaperBroker) and self.broker.uses_depth(intent):
+                if any(o.symbol == intent.symbol for o in self.store.active_orders()):
+                    return None
+                if not tick.book_ts or not tick.bid_levels or not tick.ask_levels:
+                    reasons.append("orderbook_depth_unavailable")
             o = Order(**intent.model_dump(), state="REJECTED" if reasons else "SUBMITTING", reasons=reasons)
             with self.store.transaction():
                 self.store.save_order(o)
@@ -164,7 +229,11 @@ class ExecutionEngine:
             else:
                 if delta and (not pos or delta > pos.quantity):
                     raise ValueError("fill exceeds owned inventory")
-                allocated = pos.cost_krw * delta / pos.quantity if pos and pos.quantity else Decimal(0)
+                allocated = Decimal(0)
+                if pos and pos.quantity:
+                    allocated = pos.cost_krw if delta == pos.quantity else min(
+                        pos.cost_krw, pos.cost_krw * (delta / pos.quantity)
+                    )
                 p.realized_pnl_krw += gross - fee - allocated
                 if pos:
                     pos.cost_krw -= allocated
@@ -198,6 +267,31 @@ class ExecutionEngine:
         async with self.lock:
             self._apply(order_id, snapshot)
 
+    async def advance_paper_book(self, tick, now):
+        if not isinstance(self.broker, DepthPaperBroker) or not self.broker.pending:
+            return
+        async with self.lock:
+            p = self.store.portfolio()
+            for order in self.store.active_orders():
+                if order.id not in self.broker.pending:
+                    continue
+                if p.kill_switch or p.halt_reason or (p.entries_paused and order.side == "BUY") or (
+                    now >= self.broker.deadline(order)
+                ):
+                    snapshot = await self.broker.cancel(order)
+                elif order.symbol == tick.symbol and tick.market_open:
+                    snapshot = self.broker.match(order, tick, now, self.risk.policy.max_data_age_seconds)
+                else:
+                    continue
+                if snapshot is not None:
+                    try:
+                        self._apply(order.id, snapshot)
+                    except (ArithmeticError, ValueError) as exc:
+                        self._uncertain(order.id, type(exc).__name__)
+                        return
+                    finally:
+                        self.broker.pending.discard(order.id)
+
     async def cancel(self, order_id):
         async with self.lock:
             o = self.store.order(order_id)
@@ -213,9 +307,7 @@ class ExecutionEngine:
 
     async def reconcile(self):
         async with self.lock:
-            for o in self.store.orders(limit=1000000):
-                if o.state in TERMINAL:
-                    continue
+            for o in self.store.active_orders():
                 try:
                     s = await self.broker.lookup(o)
                     if s:
@@ -226,5 +318,7 @@ class ExecutionEngine:
                     self._uncertain(o.id, type(exc).__name__)
             # Keep halt latched until an operator explicitly resumes after reconciliation.
             p = self.store.portfolio()
-            p.reconciled = not any(o.state in {"SUBMITTING", "UNKNOWN"} for o in self.store.orders(limit=1000000))
-            self.store.save_portfolio(p)
+            reconciled = not any(o.state in {"SUBMITTING", "UNKNOWN"} for o in self.store.active_orders())
+            if p.reconciled != reconciled:
+                p.reconciled = reconciled
+                self.store.save_portfolio(p)

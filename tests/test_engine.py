@@ -1,11 +1,12 @@
 import asyncio
+from datetime import timedelta
 from decimal import Decimal
 
 import pytest
 from test_risk import NOW, intent, portfolio, tick
 
-from trader.domain import OrderSnapshot, RiskPolicy
-from trader.execution import ExecutionEngine, PaperBroker
+from trader.domain import OrderSnapshot, Position, RiskPolicy
+from trader.execution import DepthPaperBroker, ExecutionEngine, PaperBroker
 from trader.store import Store
 
 
@@ -67,6 +68,39 @@ async def test_partial_fill_updates_only_delta_and_cancel_releases_reservation(s
     await e.cancel(o.id)
     assert store.portfolio().reserved_cash_krw == 0
     assert store.portfolio().cash_krw == Decimal("979990")
+
+
+async def test_full_exit_preserves_exact_cost_and_can_repeat_snapshot(store):
+    p = store.portfolio()
+    basis = Decimal("1.234567890123456789012345678")
+    p.positions["KRW-BTC"] = Position(
+        symbol="KRW-BTC", market="CRYPTO", currency="KRW", quantity=".084", cost_krw=basis,
+        avg_price=100000, last_price=100000,
+    )
+    p.entries_paused = True
+    store.save_portfolio(p)
+    broker = PaperBroker()
+    engine = ExecutionEngine(store, broker, RiskPolicy())
+    sell = intent(side="SELL", quantity=".084")
+    order = await engine.execute(sell, tick(), NOW)
+    assert order.state == "FILLED" and order.symbol not in store.portfolio().positions
+    await engine.apply_snapshot(order.id, await broker.submit(sell))
+    assert store.portfolio().realized_pnl_krw == order.filled_quantity * order.average_price - order.fee_krw - basis
+
+
+async def test_depth_fill_waits_then_releases_unfilled_quantity(store):
+    engine = ExecutionEngine(store, DepthPaperBroker(5, 5), RiskPolicy())
+    quote = tick(book_ts=NOW, bid_levels=[(99990, 1)], ask_levels=[(100010, ".06"), (100020, 1)])
+    order = await engine.execute(intent(quantity=".1", price=100010), quote, NOW)
+    assert order.state == "OPEN" and store.portfolio().reserved_cash_krw > 0
+    early = NOW + timedelta(milliseconds=100)
+    await engine.advance_paper_book(quote.model_copy(update={"book_ts": early}), early)
+    assert store.order(order.id).state == "OPEN"
+    late = NOW + timedelta(milliseconds=400)
+    await engine.advance_paper_book(quote.model_copy(update={"book_ts": late}), late)
+    result = store.order(order.id)
+    assert result.state == "CANCELED" and result.filled_quantity == Decimal(".06")
+    assert result.average_price == Decimal(100010) and store.portfolio().reserved_cash_krw == 0
 
 
 async def test_risk_rejection_has_no_broker_side_effect(store):
